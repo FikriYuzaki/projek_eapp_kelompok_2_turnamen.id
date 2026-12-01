@@ -1,6 +1,6 @@
 # Sumber Agent Skills & Repository Referensi Teknis — Turnamen.in
 
-Dokumen ini mencatat seluruh **External Agent Skills**, **Custom Turnamen.in Skills**, dan **Repository Referensi Teknis** yang dipasang atau dirujuk di dalam Starter Repository Turnamen.in sesuai `TURNAMEN-IN-AGENT-SKILLS-ADDENDUM.md`.
+Dokumen ini mencatat seluruh External Agent Skills, Custom Turnamen.in Skills, dan Repository Referensi Teknis yang dipasang dan dirujuk di dalam repository Turnamen.in.
 
 ---
 
