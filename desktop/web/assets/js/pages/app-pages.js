@@ -686,9 +686,22 @@
     return { allowed: true };
   }
 
+  function hasCaptainRegisteredInTournament(user, teams, existingRegs) {
+    if (!user || user.role !== "team_captain") return false;
+    const ownedTeamIds = new Set(
+      (teams || []).filter((tm) => tm.captain_id === user.id).map((tm) => tm.id)
+    );
+    return (existingRegs || []).some(
+      (r) => r.registered_by === user.id || ownedTeamIds.has(r.team_id)
+    );
+  }
+
   function getEligibleTeamsForRegistration(teams, tournament, existingRegs) {
     const user = getCurrentUserSafe();
     if (!user || !tournament) return [];
+    if (hasCaptainRegisteredInTournament(user, teams, existingRegs)) {
+      return [];
+    }
     const activeRegisteredIds = new Set(
       (existingRegs || [])
         .filter((r) => r.status !== "withdrawn")
@@ -4727,6 +4740,11 @@
         : "Menampilkan daftar peserta terverifikasi (approved) yang lolos ke turnamen.";
 
     let registrationControlHtml = "";
+    const captainAlreadyRegistered = hasCaptainRegisteredInTournament(
+      getCurrentUserSafe(),
+      teams,
+      regs
+    );
     if (canRegister) {
       if (eligibleTeams.length > 0) {
         registrationControlHtml = `
@@ -4749,6 +4767,12 @@
               ${window.TurnamenUI.icon("plus", 14)}
               <span>Daftarkan Tim</span>
             </button>
+          </div>
+        `;
+      } else if (captainAlreadyRegistered) {
+        registrationControlHtml = `
+          <div class="row-actions">
+            <span class="table-subtext">Akun kapten Anda sudah pernah mendaftar pada turnamen ini (maksimal 1 tim per akun per turnamen).</span>
           </div>
         `;
       } else {
@@ -6887,14 +6911,28 @@
               </div>
               <div class="form-group">
                 <label for="login-password" class="form-label">Password</label>
-                <input
-                  id="login-password"
-                  name="password"
-                  type="password"
-                  autocomplete="current-password"
-                  class="form-input"
-                  placeholder="Masukkan password akun"
-                />
+                <div class="password-input-wrap">
+                  <input
+                    id="login-password"
+                    name="password"
+                    type="password"
+                    autocomplete="current-password"
+                    class="form-input"
+                    placeholder="Masukkan password akun"
+                  />
+                  <button
+                    type="button"
+                    class="password-toggle-btn"
+                    data-action="toggle-password-visibility"
+                    data-target="login-password"
+                    aria-label="Tampilkan password"
+                    aria-pressed="false"
+                    aria-controls="login-password"
+                    title="Tampilkan password"
+                  >
+                    ${window.TurnamenUI.icon("eye", 18)}
+                  </button>
+                </div>
               </div>
               <div class="auth-inline-actions">
                 <button
@@ -6939,7 +6977,21 @@
               </div>
               <div class="form-group">
                 <label for="reg-password" class="form-label">Password</label>
-                <input id="reg-password" type="password" autocomplete="new-password" class="form-input" placeholder="Minimal 6 karakter" />
+                <div class="password-input-wrap">
+                  <input id="reg-password" type="password" autocomplete="new-password" class="form-input" placeholder="Minimal 6 karakter" />
+                  <button
+                    type="button"
+                    class="password-toggle-btn"
+                    data-action="toggle-password-visibility"
+                    data-target="reg-password"
+                    aria-label="Tampilkan password"
+                    aria-pressed="false"
+                    aria-controls="reg-password"
+                    title="Tampilkan password"
+                  >
+                    ${window.TurnamenUI.icon("eye", 18)}
+                  </button>
+                </div>
               </div>
               <button type="submit" class="btn btn-primary" style="width:100%;">Buat Akun Turnamen.in</button>
             </form>
@@ -7519,6 +7571,19 @@
           renderLoginPage(document.getElementById("main-content")).then(() => {
             document.getElementById(`tab-auth-${loginActiveTab}`)?.focus();
           });
+          break;
+        }
+        case "toggle-password-visibility": {
+          const targetId = target.getAttribute("data-target") || "";
+          const inputEl = targetId ? document.getElementById(targetId) : null;
+          if (!inputEl) break;
+          const shouldShow = inputEl.type === "password";
+          inputEl.type = shouldShow ? "text" : "password";
+          const nextLabel = shouldShow ? "Sembunyikan password" : "Tampilkan password";
+          target.setAttribute("aria-pressed", shouldShow ? "true" : "false");
+          target.setAttribute("aria-label", nextLabel);
+          target.setAttribute("title", nextLabel);
+          target.innerHTML = window.TurnamenUI.icon(shouldShow ? "eyeOff" : "eye", 18);
           break;
         }
         case "open-password-recovery": {

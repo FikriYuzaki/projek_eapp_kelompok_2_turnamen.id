@@ -803,6 +803,39 @@ class TournamentService:
                 "Game yang dimainkan tim tidak sesuai dengan game turnamen."
             )
 
+        if user["role"] == ROLE_TEAM_CAPTAIN:
+            owned_team_ids = {
+                t["id"] for t in self._repo.list_teams() if t.get("captain_id") == user["id"]
+            }
+            existing_regs = self._repo.list_registrations_by_tournament(tournament["id"])
+            same_team_active = next(
+                (
+                    r
+                    for r in existing_regs
+                    if r.get("team_id") == team["id"] and r.get("status") != "withdrawn"
+                ),
+                None,
+            )
+            if same_team_active is not None:
+                raise DomainConflictError(
+                    "Tim ini sudah terdaftar pada turnamen tersebut.",
+                    {"tournament_id": tournament["id"], "team_id": team["id"]},
+                )
+            # Enforce one registration attempt per captain account per tournament, including rejected/withdrawn rows.
+            captain_already_registered = any(
+                r.get("registered_by") == user["id"] or r.get("team_id") in owned_team_ids
+                for r in existing_regs
+            )
+            if captain_already_registered:
+                raise DomainConflictError(
+                    "Akun kapten hanya dapat mendaftarkan 1 tim pada turnamen yang sama.",
+                    {
+                        "tournament_id": tournament["id"],
+                        "team_id": team["id"],
+                        "captain_id": user["id"],
+                    },
+                )
+
         notes = _require_optional_text(payload.get("notes"), "notes")
         created = self._repo.register_team_atomic(
             tournament_id=tournament["id"],

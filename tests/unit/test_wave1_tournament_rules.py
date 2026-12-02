@@ -32,6 +32,13 @@ def captain(mock_repo: MockDataStoreRepository) -> dict:
     return user
 
 
+@pytest.fixture()
+def super_admin(mock_repo: MockDataStoreRepository) -> dict:
+    user = mock_repo.get_profile_by_email("admin@turnamen.in")
+    assert user is not None
+    return user
+
+
 def _base_payload(**overrides: Any) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "title": "Wave One Regression Cup",
@@ -100,11 +107,11 @@ def test_create_and_update_reject_invalid_titles(
 
 
 def test_update_rejects_max_teams_below_approved_count(
-    mock_repo: MockDataStoreRepository, organizer: dict, captain: dict
+    mock_repo: MockDataStoreRepository, organizer: dict, super_admin: dict
 ) -> None:
     service = TournamentService(mock_repo)
     tour = service.create_tournament(organizer, _base_payload(max_teams=4))
-    for reg in _register(service, captain, tour["id"], 3):
+    for reg in _register(service, super_admin, tour["id"], 3):
         service.update_registration_status(organizer, reg["id"], {"status": "approved"})
 
     with pytest.raises(DomainValidationError) as exc_info:
@@ -168,11 +175,11 @@ def test_registration_into_draft_tournament_is_rejected(
 
 
 def test_approval_beyond_quota_is_rejected(
-    mock_repo: MockDataStoreRepository, organizer: dict, captain: dict
+    mock_repo: MockDataStoreRepository, organizer: dict, super_admin: dict
 ) -> None:
     service = TournamentService(mock_repo)
     tour = service.create_tournament(organizer, _base_payload(max_teams=3))
-    regs = _register(service, captain, tour["id"], 3)
+    regs = _register(service, super_admin, tour["id"], 3)
     service.update_tournament(organizer, tour["id"], {"max_teams": 2})
 
     service.update_registration_status(organizer, regs[0]["id"], {"status": "approved"})
@@ -199,11 +206,11 @@ def test_registration_change_after_tournament_started_is_rejected(
 
 
 def test_registration_change_rejected_once_bracket_exists(
-    mock_repo: MockDataStoreRepository, organizer: dict, captain: dict
+    mock_repo: MockDataStoreRepository, organizer: dict, super_admin: dict
 ) -> None:
     service = TournamentService(mock_repo)
     tour = service.create_tournament(organizer, _base_payload(max_teams=2))
-    regs = _register(service, captain, tour["id"], 2)
+    regs = _register(service, super_admin, tour["id"], 2)
     for reg in regs:
         service.update_registration_status(organizer, reg["id"], {"status": "approved"})
     MatchService(mock_repo).generate_bracket(organizer, tour["id"])

@@ -698,6 +698,26 @@ class MockDataStoreRepository(DataStoreRepositoryProtocol):
                     {"tournament_id": tournament_id, "team_id": team_id},
                 )
 
+            actor_profile = next(
+                (p for p in self._store["profiles"] if p["id"] == registered_by), None
+            )
+            if actor_profile and actor_profile.get("role") == "team_captain":
+                owned_team_ids = {
+                    tm["id"] for tm in self._store["teams"] if tm.get("captain_id") == registered_by
+                }
+                if any(
+                    r.get("registered_by") == registered_by or r.get("team_id") in owned_team_ids
+                    for r in tournament_regs
+                ):
+                    raise DomainConflictError(
+                        "Akun kapten hanya dapat mendaftarkan 1 tim pada turnamen yang sama.",
+                        {
+                            "tournament_id": tournament_id,
+                            "team_id": team_id,
+                            "captain_id": registered_by,
+                        },
+                    )
+
             active_count = sum(
                 1 for r in tournament_regs if r.get("status") in ("pending", "approved")
             )

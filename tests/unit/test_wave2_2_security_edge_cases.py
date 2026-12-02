@@ -37,9 +37,11 @@ def _setup_two_team_completed_tournament(
         org_jwt = engine.token_for_profile(ORGANIZER_EMAIL)
         comm_jwt = engine.token_for_profile(COMMITTEE_EMAIL)
         cap_jwt = engine.token_for_profile(CAPTAIN_EMAIL)
+        admin_jwt = engine.token_for_profile(ADMIN_EMAIL)
         org_headers = {"Authorization": f"Bearer {org_jwt}"}
         comm_headers = {"Authorization": f"Bearer {comm_jwt}"}
         cap_headers = {"Authorization": f"Bearer {cap_jwt}"}
+        admin_headers = {"Authorization": f"Bearer {admin_jwt}"}
     else:
         org_token = client.post(
             "/api/v1/auth/login", json={"email": ORGANIZER_EMAIL, "password": "turnamen123"}
@@ -50,9 +52,13 @@ def _setup_two_team_completed_tournament(
         cap_token = client.post(
             "/api/v1/auth/login", json={"email": CAPTAIN_EMAIL, "password": "turnamen123"}
         ).get_json()["data"]["token"]
+        admin_token = client.post(
+            "/api/v1/auth/login", json={"email": ADMIN_EMAIL, "password": "turnamen123"}
+        ).get_json()["data"]["token"]
         org_headers = {"Authorization": f"Bearer {org_token}"}
         comm_headers = {"Authorization": f"Bearer {comm_token}"}
         cap_headers = {"Authorization": f"Bearer {cap_token}"}
+        admin_headers = {"Authorization": f"Bearer {admin_token}"}
 
     tour_resp = client.post(
         "/api/v1/tournaments",
@@ -91,7 +97,7 @@ def _setup_two_team_completed_tournament(
     for tid in (TEAM_GRD, TEAM_SRW):
         reg = client.post(
             f"/api/v1/tournaments/{tour_id}/registrations",
-            headers=cap_headers,
+            headers=admin_headers,
             json={"team_id": tid},
         )
         assert reg.status_code == 201

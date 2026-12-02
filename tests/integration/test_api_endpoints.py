@@ -443,3 +443,86 @@ def test_announcements_endpoints_and_permissions(client: FlaskClient) -> None:
     )
     assert ok_resp.status_code == 201
     assert ok_resp.get_json()["data"]["title"] == "Jadwal Grand Final"
+
+
+def test_captain_single_registration_per_tournament_api(client: FlaskClient) -> None:
+    tour_a = client.post(
+        "/api/v1/tournaments",
+        json={
+            "title": "API Captain Limit Cup A",
+            "game_id": "22222222-2222-4222-8222-222222222201",
+            "start_date": "2026-12-20T10:00:00Z",
+            "max_teams": 8,
+            "status": "open_registration",
+        },
+        headers={"X-Mock-Role": "organizer"},
+    )
+    assert tour_a.status_code == 201
+    tour_a_id = tour_a.get_json()["data"]["id"]
+
+    tour_b = client.post(
+        "/api/v1/tournaments",
+        json={
+            "title": "API Captain Limit Cup B",
+            "game_id": "22222222-2222-4222-8222-222222222201",
+            "start_date": "2026-12-22T10:00:00Z",
+            "max_teams": 8,
+            "status": "open_registration",
+        },
+        headers={"X-Mock-Role": "organizer"},
+    )
+    assert tour_b.status_code == 201
+    tour_b_id = tour_b.get_json()["data"]["id"]
+
+    first_reg = client.post(
+        f"/api/v1/tournaments/{tour_a_id}/registrations",
+        json={"team_id": "44444444-4444-4444-8444-444444444401"},
+        headers={"X-Mock-Role": "team_captain"},
+    )
+    assert first_reg.status_code == 201
+    first_reg_id = first_reg.get_json()["data"]["id"]
+
+    second_team_blocked = client.post(
+        f"/api/v1/tournaments/{tour_a_id}/registrations",
+        json={"team_id": "44444444-4444-4444-8444-444444444402"},
+        headers={"X-Mock-Role": "team_captain"},
+    )
+    assert second_team_blocked.status_code == 409
+    assert second_team_blocked.get_json()["error"]["code"] == "CONFLICT"
+
+    reject_resp = client.patch(
+        f"/api/v1/registrations/{first_reg_id}/status",
+        json={"status": "rejected", "notes": "Ditolak panitia"},
+        headers={"X-Mock-Role": "organizer"},
+    )
+    assert reject_resp.status_code == 200
+
+    blocked_after_reject = client.post(
+        f"/api/v1/tournaments/{tour_a_id}/registrations",
+        json={"team_id": "44444444-4444-4444-8444-444444444402"},
+        headers={"X-Mock-Role": "team_captain"},
+    )
+    assert blocked_after_reject.status_code == 409
+    assert blocked_after_reject.get_json()["error"]["code"] == "CONFLICT"
+
+    withdraw_resp = client.patch(
+        f"/api/v1/registrations/{first_reg_id}/status",
+        json={"status": "withdrawn", "notes": "Mengundurkan diri"},
+        headers={"X-Mock-Role": "organizer"},
+    )
+    assert withdraw_resp.status_code == 200
+
+    blocked_after_withdraw = client.post(
+        f"/api/v1/tournaments/{tour_a_id}/registrations",
+        json={"team_id": "44444444-4444-4444-8444-444444444401"},
+        headers={"X-Mock-Role": "team_captain"},
+    )
+    assert blocked_after_withdraw.status_code == 409
+    assert blocked_after_withdraw.get_json()["error"]["code"] == "CONFLICT"
+
+    different_tournament_ok = client.post(
+        f"/api/v1/tournaments/{tour_b_id}/registrations",
+        json={"team_id": "44444444-4444-4444-8444-444444444401"},
+        headers={"X-Mock-Role": "team_captain"},
+    )
+    assert different_tournament_ok.status_code == 201

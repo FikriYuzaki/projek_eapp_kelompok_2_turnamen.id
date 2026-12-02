@@ -310,8 +310,10 @@ def test_tournament_capacity_and_duplicate_registration(
     tournament_service = TournamentService(mock_repo)
     organizer_user = mock_repo.get_profile_by_email("organizer@turnamen.in")
     captain_user = mock_repo.get_profile_by_email("captain@turnamen.in")
+    super_admin = mock_repo.get_profile_by_email("admin@turnamen.in")
     assert organizer_user is not None
     assert captain_user is not None
+    assert super_admin is not None
 
     tour = tournament_service.create_tournament(
         actor=organizer_user,
@@ -340,9 +342,9 @@ def test_tournament_capacity_and_duplicate_registration(
             payload={"team_id": "44444444-4444-4444-8444-444444444401"},
         )
 
-    # Pendaftaran tim kedua berhasil (kuota penuh: 2/2)
+    # Pendaftaran tim kedua oleh super_admin berhasil (kuota penuh: 2/2)
     tournament_service.register_team(
-        actor=captain_user,
+        actor=super_admin,
         tournament_id=tour["id"],
         payload={"team_id": "44444444-4444-4444-8444-444444444402"},
     )
@@ -350,10 +352,124 @@ def test_tournament_capacity_and_duplicate_registration(
     # Pendaftaran tim ketiga ditolak karena kuota penuh
     with pytest.raises(DomainConflictError, match="Kuota turnamen sudah penuh"):
         tournament_service.register_team(
-            actor=captain_user,
+            actor=super_admin,
             tournament_id=tour["id"],
             payload={"team_id": "44444444-4444-4444-8444-444444444403"},
         )
+
+
+def test_captain_single_registration_per_tournament_blocks_second_team_and_reregistration(
+    mock_repo: MockDataStoreRepository,
+):
+    tournament_service = TournamentService(mock_repo)
+    team_service = TeamService(mock_repo)
+    organizer_user = mock_repo.get_profile_by_email("organizer@turnamen.in")
+    captain_user = mock_repo.get_profile_by_email("captain@turnamen.in")
+    assert organizer_user is not None
+    assert captain_user is not None
+
+    other_captain = mock_repo.create_profile(
+        {
+            "email": "captain.rival@turnamen.in",
+            "username": "captain_rival",
+            "full_name": "Kapten Rival",
+            "role": "team_captain",
+        }
+    )
+    other_team = team_service.create_team(
+        actor=other_captain,
+        payload={
+            "name": "Rival Squad Esports",
+            "tag": "RVL",
+            "game_id": "22222222-2222-4222-8222-222222222201",
+            "region": "Bandung",
+        },
+    )
+
+    tour_a = tournament_service.create_tournament(
+        actor=organizer_user,
+        payload={
+            "title": "Single Captain Rule Cup A",
+            "game_id": "22222222-2222-4222-8222-222222222201",
+            "start_date": "2026-12-10T10:00:00Z",
+            "max_teams": 8,
+            "status": "open_registration",
+        },
+    )
+    tour_b = tournament_service.create_tournament(
+        actor=organizer_user,
+        payload={
+            "title": "Single Captain Rule Cup B",
+            "game_id": "22222222-2222-4222-8222-222222222201",
+            "start_date": "2026-12-12T10:00:00Z",
+            "max_teams": 8,
+            "status": "open_registration",
+        },
+    )
+
+    # First registration by captain succeeds
+    reg1 = tournament_service.register_team(
+        actor=captain_user,
+        tournament_id=tour_a["id"],
+        payload={"team_id": "44444444-4444-4444-8444-444444444401"},
+    )
+    assert reg1["status"] == "pending"
+
+    # Second team owned by the same captain is blocked in the same tournament
+    with pytest.raises(DomainConflictError, match="1 tim pada turnamen yang sama"):
+        tournament_service.register_team(
+            actor=captain_user,
+            tournament_id=tour_a["id"],
+            payload={"team_id": "44444444-4444-4444-8444-444444444402"},
+        )
+
+    # Remains blocked after previous registration is rejected
+    tournament_service.update_registration_status(
+        actor=organizer_user,
+        registration_id=reg1["id"],
+        payload={"status": "rejected", "notes": "Dokumen tidak lengkap"},
+    )
+    with pytest.raises(DomainConflictError, match="1 tim pada turnamen yang sama"):
+        tournament_service.register_team(
+            actor=captain_user,
+            tournament_id=tour_a["id"],
+            payload={"team_id": "44444444-4444-4444-8444-444444444402"},
+        )
+
+    # Remains blocked after previous registration is withdrawn (both same team and another team)
+    tournament_service.update_registration_status(
+        actor=organizer_user,
+        registration_id=reg1["id"],
+        payload={"status": "withdrawn", "notes": "Tim mundur"},
+    )
+    with pytest.raises(DomainConflictError, match="1 tim pada turnamen yang sama"):
+        tournament_service.register_team(
+            actor=captain_user,
+            tournament_id=tour_a["id"],
+            payload={"team_id": "44444444-4444-4444-8444-444444444401"},
+        )
+    with pytest.raises(DomainConflictError, match="1 tim pada turnamen yang sama"):
+        tournament_service.register_team(
+            actor=captain_user,
+            tournament_id=tour_a["id"],
+            payload={"team_id": "44444444-4444-4444-8444-444444444402"},
+        )
+
+    # Same captain can still register in a different tournament
+    reg_other_tour = tournament_service.register_team(
+        actor=captain_user,
+        tournament_id=tour_b["id"],
+        payload={"team_id": "44444444-4444-4444-8444-444444444401"},
+    )
+    assert reg_other_tour["status"] == "pending"
+
+    # Another captain can still register into Tournament A
+    reg_rival = tournament_service.register_team(
+        actor=other_captain,
+        tournament_id=tour_a["id"],
+        payload={"team_id": other_team["id"]},
+    )
+    assert reg_rival["status"] == "pending"
 
 
 def test_team_roster_and_member_role_validations(

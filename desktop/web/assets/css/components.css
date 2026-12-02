@@ -788,6 +788,77 @@
   margin-bottom: 14px;
 }
 
+.password-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.password-input-wrap .form-input {
+  padding-right: 44px;
+}
+
+/* Suppress Edge built-in password reveal button to prevent stacked eye icons. */
+.password-input-wrap .form-input::-ms-reveal,
+.password-input-wrap .form-input::-ms-clear {
+  display: none;
+}
+
+.password-toggle-btn {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  background-color: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-xs);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition:
+    color var(--transition-fast),
+    background-color var(--transition-fast),
+    border-color var(--transition-fast);
+}
+
+.password-toggle-btn:hover {
+  color: var(--accent-cyan-text);
+  background-color: var(--bg-surface-hover);
+}
+
+.password-toggle-btn:active {
+  background-color: var(--bg-surface-elevated);
+}
+
+.password-toggle-btn[aria-pressed="true"] {
+  color: var(--accent-cyan-text);
+  border-color: rgba(0, 229, 255, 0.35);
+  background-color: rgba(0, 229, 255, 0.08);
+}
+
+.password-toggle-btn:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 1px;
+}
+
+@media (max-width: 768px) {
+  .password-input-wrap .form-input {
+    min-height: 44px;
+    padding-right: 48px;
+  }
+
+  .password-toggle-btn {
+    width: 44px;
+    height: 44px;
+    right: 0;
+  }
+}
+
 .auth-link-btn {
   padding: 4px 8px;
   color: var(--accent-cyan-text);

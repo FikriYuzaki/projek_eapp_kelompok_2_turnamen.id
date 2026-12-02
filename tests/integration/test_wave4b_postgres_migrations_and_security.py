@@ -36,6 +36,7 @@ MIGRATION_FILES = [
     MIGRATIONS_DIR / "0005_supa001_auth_trigger_hardening.sql",
     MIGRATIONS_DIR / "0006_wave5_functional_rpc.sql",
     MIGRATIONS_DIR / "20261126232622_wave6_11_custom_game_artwork.sql",
+    MIGRATIONS_DIR / "20261202231000_captain_single_registration_per_tournament.sql",
 ]
 
 AUTH_SHIM_SQL = """
@@ -1385,7 +1386,10 @@ def test_wave6_11_split_storage_deployment_ownership_and_dashboard_policies(
         ) as conn:
             conn.execute(AUTH_SHIM_SQL)
 
-        for migration in MIGRATION_FILES[:-1]:
+        pre_w611_migrations = [
+            m for m in MIGRATION_FILES if m.name < "20261126232622_wave6_11_custom_game_artwork.sql"
+        ]
+        for migration in pre_w611_migrations:
             _run_psql_file(pg_cluster.port, dbname, migration)
         _run_psql_file(pg_cluster.port, dbname, SEED_FILE)
 
@@ -1472,7 +1476,7 @@ def test_wave6_11_split_storage_deployment_ownership_and_dashboard_policies(
                 "-v",
                 "ON_ERROR_STOP=1",
                 "-f",
-                str(MIGRATION_FILES[-1]),
+                str(MIGRATIONS_DIR / "20261126232622_wave6_11_custom_game_artwork.sql"),
             ],
             capture_output=True,
             text=True,
@@ -1604,6 +1608,111 @@ def test_wave6_11_split_storage_deployment_ownership_and_dashboard_policies(
             assert conn.execute("SELECT name FROM storage.objects").fetchall() == []
             assert conn.execute("UPDATE storage.objects SET name = 'x.png' RETURNING id").fetchall() == []
             assert conn.execute("DELETE FROM storage.objects RETURNING id").fetchall() == []
+    finally:
+        with psycopg.connect(
+            host="127.0.0.1", port=pg_cluster.port, user="postgres", dbname="postgres", autocommit=True
+        ) as conn:
+            conn.execute(f'DROP DATABASE IF EXISTS "{dbname}" WITH (FORCE)')
+
+
+def test_captain_single_registration_per_tournament_rpc(
+    pg_cluster: EphemeralPgCluster,
+) -> None:
+    """Verify private.register_team_atomic blocks >1 registration per captain account in the same tournament."""
+    dbname = f"turnamen_captain_limit_{uuid.uuid4().hex[:8]}"
+    _create_isolated_database(pg_cluster.port, dbname)
+    try:
+        eo_uid = _create_auth_user(
+            pg_cluster.port, dbname, email="eo_limit@example.test", metadata={"username": "eo_limit"}
+        )
+        capt_uid = _create_auth_user(
+            pg_cluster.port, dbname, email="capt_limit@example.test", metadata={"username": "capt_limit"}
+        )
+        with psycopg.connect(
+            host="127.0.0.1", port=pg_cluster.port, user="postgres", dbname=dbname, row_factory=dict_row
+        ) as conn:
+            conn.execute("UPDATE public.profiles SET role = 'organizer' WHERE auth_user_id = %s", (eo_uid,))
+            conn.execute("UPDATE public.profiles SET role = 'team_captain' WHERE auth_user_id = %s", (capt_uid,))
+            eo_pid = str(conn.execute("SELECT id FROM public.profiles WHERE auth_user_id = %s", (eo_uid,)).fetchone()["id"])
+            capt_pid = str(conn.execute("SELECT id FROM public.profiles WHERE auth_user_id = %s", (capt_uid,)).fetchone()["id"])
+            game_id = str(
+                conn.execute(
+                    "INSERT INTO public.games (slug, name, genre) VALUES ('limit-mlbb', 'Limit MLBB', 'MOBA') RETURNING id"
+                ).fetchone()["id"]
+            )
+            tour_a = str(
+                conn.execute(
+                    """
+                    INSERT INTO public.tournaments (slug, title, game_id, organizer_id, status, max_teams, start_date)
+                    VALUES ('limit-cup-a', 'Limit Cup A', %s, %s, 'open_registration', 8, NOW() + INTERVAL '2 days')
+                    RETURNING id
+                    """,
+                    (game_id, eo_pid),
+                ).fetchone()["id"]
+            )
+            tour_b = str(
+                conn.execute(
+                    """
+                    INSERT INTO public.tournaments (slug, title, game_id, organizer_id, status, max_teams, start_date)
+                    VALUES ('limit-cup-b', 'Limit Cup B', %s, %s, 'open_registration', 8, NOW() + INTERVAL '4 days')
+                    RETURNING id
+                    """,
+                    (game_id, eo_pid),
+                ).fetchone()["id"]
+            )
+            team1 = str(
+                conn.execute(
+                    "INSERT INTO public.teams (name, tag, game_id, captain_id) VALUES ('Alpha Squad', 'ALP', %s, %s) RETURNING id",
+                    (game_id, capt_pid),
+                ).fetchone()["id"]
+            )
+            team2 = str(
+                conn.execute(
+                    "INSERT INTO public.teams (name, tag, game_id, captain_id) VALUES ('Beta Squad', 'BET', %s, %s) RETURNING id",
+                    (game_id, capt_pid),
+                ).fetchone()["id"]
+            )
+
+        with as_client_session(pg_cluster.port, dbname, role="authenticated", auth_user_id=capt_uid) as conn:
+            reg1 = conn.execute(
+                "SELECT * FROM public.register_team_atomic(%s::uuid, %s::uuid, 'Tim pertama')",
+                (tour_a, team1),
+            ).fetchone()
+            assert reg1 is not None and reg1["status"] == "pending"
+
+            with pytest.raises(pg_errors.Error) as exc_second:
+                with conn.transaction():
+                    conn.execute(
+                        "SELECT * FROM public.register_team_atomic(%s::uuid, %s::uuid, 'Tim kedua')",
+                        (tour_a, team2),
+                    )
+            assert exc_second.value.sqlstate == "P0009"
+
+        # Mark first registration withdrawn; captain must still be blocked in the same tournament
+        with psycopg.connect(
+            host="127.0.0.1", port=pg_cluster.port, user="postgres", dbname=dbname, row_factory=dict_row
+        ) as conn:
+            conn.execute(
+                "UPDATE public.registrations SET status = 'withdrawn' WHERE tournament_id = %s AND team_id = %s",
+                (tour_a, team1),
+            )
+
+        with as_client_session(pg_cluster.port, dbname, role="authenticated", auth_user_id=capt_uid) as conn:
+            for tid in (team1, team2):
+                with pytest.raises(pg_errors.Error) as exc_after_withdraw:
+                    with conn.transaction():
+                        conn.execute(
+                            "SELECT * FROM public.register_team_atomic(%s::uuid, %s::uuid, 'Ulang')",
+                            (tour_a, tid),
+                        )
+                assert exc_after_withdraw.value.sqlstate == "P0009"
+
+            # Registering into a different tournament succeeds
+            reg_b = conn.execute(
+                "SELECT * FROM public.register_team_atomic(%s::uuid, %s::uuid, 'Turnamen lain')",
+                (tour_b, team1),
+            ).fetchone()
+            assert reg_b is not None and reg_b["status"] == "pending"
     finally:
         with psycopg.connect(
             host="127.0.0.1", port=pg_cluster.port, user="postgres", dbname="postgres", autocommit=True

@@ -701,6 +701,19 @@ class _Wave2RLSEnforcingSupabaseEngine(_RLSEnforcingSupabaseEngine):
                 if existing and existing["status"] != "withdrawn":
                     raise _PostgrestError("Tim ini sudah terdaftar pada turnamen tersebut.", "P0009")
 
+                if caller_role == ROLE_TEAM_CAPTAIN:
+                    owned_team_ids = {
+                        tm["id"] for tm in self.store["teams"] if tm.get("captain_id") == caller_id
+                    }
+                    if any(
+                        r.get("registered_by") == caller_id or r.get("team_id") in owned_team_ids
+                        for r in t_regs
+                    ):
+                        raise _PostgrestError(
+                            "Akun kapten hanya dapat mendaftarkan 1 tim pada turnamen yang sama.",
+                            "P0009",
+                        )
+
                 active_count = sum(1 for r in t_regs if r["status"] in ("pending", "approved"))
                 if active_count >= int(tournament["max_teams"]):
                     raise _PostgrestError("Kuota turnamen sudah penuh.", "P0009")
@@ -826,11 +839,11 @@ def test_fail1_assigned_committee_transitions_status_without_direct_table_update
         }
     )
 
-    cap_jwt = engine.token_for_profile("captain@turnamen.in")
+    admin_jwt = engine.token_for_profile("admin@turnamen.in")
     for tid in (TEAM_GRD, TEAM_SRW):
         reg = client.post(
             f"/api/v1/tournaments/{tour_id}/registrations",
-            headers={"Authorization": f"Bearer {cap_jwt}"},
+            headers={"Authorization": f"Bearer {admin_jwt}"},
             json={"team_id": tid},
         )
         assert reg.status_code == 201
@@ -993,8 +1006,9 @@ def test_fail3_two_captains_and_concurrent_registrations_enforce_seed_and_capaci
     )
     assert r3.status_code == 409
 
-    # Withdraw team2 and re-register -> updates withdrawn row cleanly with next seed 3
+    # Withdraw team2: captain remains blocked from re-registering, while super_admin can re-register with seed 3
     comm_jwt = engine.token_for_profile("committee@turnamen.in")
+    admin_jwt = engine.token_for_profile("admin@turnamen.in")
     engine.store["tournament_staff"].append(
         {
             "id": "66666666-6666-4666-8666-666666666698",
@@ -1011,15 +1025,22 @@ def test_fail3_two_captains_and_concurrent_registrations_enforce_seed_and_capaci
         ).status_code
         == 200
     )
-    r2_again = client.post(
+    r2_captain_blocked = client.post(
         f"/api/v1/tournaments/{tour_id}/registrations",
         headers={"Authorization": f"Bearer {cap2_jwt}"},
+        json={"team_id": team2["id"]},
+    )
+    assert r2_captain_blocked.status_code == 409
+
+    r2_again = client.post(
+        f"/api/v1/tournaments/{tour_id}/registrations",
+        headers={"Authorization": f"Bearer {admin_jwt}"},
         json={"team_id": team2["id"]},
     )
     assert r2_again.status_code == 201
     assert r2_again.get_json()["data"]["seed_number"] == 3
 
-    # 2. Concurrency test on max_teams=1 in BOTH RLS-enforcing Supabase engine and Mock repository
+    # 2. Concurrency test on max_teams=2 in BOTH RLS-enforcing Supabase engine and Mock repository
     race_tour = client.post(
         "/api/v1/tournaments",
         headers={"Authorization": f"Bearer {org_jwt}"},
@@ -1031,12 +1052,33 @@ def test_fail3_two_captains_and_concurrent_registrations_enforce_seed_and_capaci
             "status": "open_registration",
         },
     ).get_json()["data"]["id"]
-    # Fill slot 1 so only 1 slot remains for two concurrent captains
+    # Fill slot 1 with a third captain's team so cap1 and cap2 genuinely race for the last slot
+    cap3 = {
+        "id": "11111111-1111-4111-8111-111111111198",
+        "auth_user_id": "11111111-1111-4111-8111-111111111198",
+        "email": "captain3@turnamen.in",
+        "username": "captain_tiga",
+        "full_name": "Kapten Tiga",
+        "role": ROLE_TEAM_CAPTAIN,
+        "is_active": True,
+    }
+    engine.store["profiles"].append(cap3)
+    engine.passwords["captain3@turnamen.in"] = "turnamen123"
+    with use_access_token(admin_jwt):
+        team3 = TeamService(supa_repo).create_team(
+            cap3,
+            {
+                "name": "Nusantara Storm",
+                "tag": "NST",
+                "game_id": MLBB_GAME_ID,
+                "region": "Surabaya",
+            },
+        )
     assert (
         client.post(
             f"/api/v1/tournaments/{race_tour}/registrations",
-            headers={"Authorization": f"Bearer {cap1_jwt}"},
-            json={"team_id": TEAM_SRW},
+            headers={"Authorization": f"Bearer {engine.token_for_profile(cap3['email'])}"},
+            json={"team_id": team3["id"]},
         ).status_code
         == 201
     )
@@ -1065,6 +1107,23 @@ def test_fail3_two_captains_and_concurrent_registrations_enforce_seed_and_capaci
     mock_cap1 = mock_repo.get_profile_by_email("captain@turnamen.in")
     assert mock_org and mock_cap1
     mock_cap2, mock_team2 = _create_second_captain_and_team(mock_repo)
+    mock_cap3 = mock_repo.create_profile(
+        {
+            "email": "captain3@turnamen.in",
+            "username": "captain_tiga",
+            "full_name": "Kapten Tiga",
+            "role": ROLE_TEAM_CAPTAIN,
+        }
+    )
+    mock_team3 = TeamService(mock_repo).create_team(
+        mock_cap3,
+        {
+            "name": "Nusantara Storm",
+            "tag": "NST",
+            "game_id": MLBB_GAME_ID,
+            "region": "Surabaya",
+        },
+    )
     mock_svc = TournamentService(mock_repo)
     mock_tour = mock_svc.create_tournament(
         mock_org,
@@ -1076,7 +1135,7 @@ def test_fail3_two_captains_and_concurrent_registrations_enforce_seed_and_capaci
             "status": "open_registration",
         },
     )
-    mock_svc.register_team(mock_cap1, mock_tour["id"], {"team_id": TEAM_SRW})
+    mock_svc.register_team(mock_cap3, mock_tour["id"], {"team_id": mock_team3["id"]})
 
     def _mock_race(actor: dict[str, Any], tid: str) -> str:
         try:
